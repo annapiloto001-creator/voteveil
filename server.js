@@ -232,7 +232,9 @@ async function api(req, res, url) {
   }
 
   if ((m = /^\/api\/polls\/([a-z0-9]+)\/vote$/.exec(pathname)) && method === "POST") {
-    rateLimit("vote:" + clientIp(req), 30, 60_000);
+    // Many people share one public IP on a venue's Wi-Fi, so the per-IP cap is only a flood guard.
+    // The tighter limit is per voter cookie.
+    rateLimit("vote:" + clientIp(req), 3000, 60_000);
     const poll = q.poll.get(m[1]);
     if (!poll) throw new HttpError(404, "Poll not found.");
     if (poll.status !== "open") throw new HttpError(409, "Voting is closed.");
@@ -240,7 +242,8 @@ async function api(req, res, url) {
     if (!q.itemInPoll.get(String(body.itemId || ""), poll.id)) throw new HttpError(400, "Unknown item.");
     let vid = parseCookies(req).vid;
     const headers = {};
-    if (!/^[a-f0-9]{48}$/.test(vid || "")) {
+    if (/^[a-f0-9]{48}$/.test(vid || "")) rateLimit("vid:" + vid, 20, 60_000);
+    else {
       vid = crypto.randomBytes(24).toString("hex");
       headers["Set-Cookie"] = cookie("vid", vid, { maxAge: 60 * 60 * 24 * 365 });
     }

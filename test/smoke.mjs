@@ -60,10 +60,20 @@ try {
   assert.deepEqual(live.tiles.map((t) => t.votes), [2, 1, 0]);
   assert.equal((await (await j("GET", `/api/polls/${id}`, null, c1)).json()).myVote, star.id);
 
+  // a crowd on one venue Wi-Fi shares an IP: 60 separate voters must all get through
+  for (let i = 0; i < 60; i++) assert.equal((await j("POST", `/api/polls/${id}/vote`, { itemId: moon.id })).status, 200, "crowd voter " + i);
+  // ...but one browser hammering the button is cut off
+  const spam = [];
+  for (let i = 0; i < 30; i++) spam.push((await j("POST", `/api/polls/${id}/vote`, { itemId: moon.id }, c1)).status);
+  assert.ok(spam.includes(429), "per-cookie rate limit");
+  // restore the counts the checks below expect (the crowd voted for Moon)
+  live = await (await j("GET", `/api/polls/${id}/live`)).json();
+  assert.equal(live.total, 63);
+
   assert.equal((await j("PATCH", `/api/polls/${id}`, { revealed: true })).status, 401, "reveal needs sign-in");
   assert.equal((await j("PATCH", `/api/polls/${id}`, { revealed: true }, admin)).status, 200);
   live = await (await j("GET", `/api/polls/${id}/live`)).json();
-  assert.equal(live.tiles[0].name, "Star");
+  assert.equal(live.tiles[0].name, "Moon");
   assert.equal((await j("GET", `/api/items/${live.tiles[0].id}/img`)).headers.get("content-type"), "image/jpeg");
 
   await j("PATCH", `/api/polls/${id}`, { status: "closed" }, admin);
