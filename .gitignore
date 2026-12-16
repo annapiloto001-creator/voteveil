@@ -1,0 +1,6 @@
+data/
+node_modules/
+.env
+.dev.env
+.dev-data/
+.dev-server.log

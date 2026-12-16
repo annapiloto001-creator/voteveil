@@ -1,0 +1,14 @@
+services:
+  vote:
+    build: .
+    restart: unless-stopped
+    ports: ["3000:3000"]
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+      # Behind an HTTPS reverse proxy, also set:
+      # TRUST_PROXY: "1"
+      # COOKIE_SECURE: "1"
+    volumes:
+      - vote-data:/data
+volumes:
+  vote-data:

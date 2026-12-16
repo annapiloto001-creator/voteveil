@@ -1,0 +1,12 @@
+{
+  "name": "voteveil",
+  "version": "1.0.0",
+  "description": "Self-hosted voting site with a live results screen that hides items until the final reveal.",
+  "type": "module",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test/smoke.mjs"
+  }
+}
