@@ -71,11 +71,16 @@ try {
   assert.equal(live.total, 63);
 
   assert.equal((await j("PATCH", `/api/polls/${id}`, { revealed: true })).status, 401, "reveal needs sign-in");
+  assert.equal((await j("PATCH", `/api/polls/${id}`, { revealed: true }, admin)).status, 409, "cannot reveal while voting is open");
+  assert.equal((await (await j("GET", `/api/polls/${id}/live`)).json()).tiles[0].name, undefined, "still hidden");
+  assert.equal((await j("PATCH", `/api/polls/${id}`, { status: "closed" }, admin)).status, 200);
   assert.equal((await j("PATCH", `/api/polls/${id}`, { revealed: true }, admin)).status, 200);
   live = await (await j("GET", `/api/polls/${id}/live`)).json();
   assert.equal(live.tiles[0].name, "Moon");
   assert.equal((await j("GET", `/api/items/${live.tiles[0].id}/img`)).headers.get("content-type"), "image/jpeg");
 
+  assert.equal((await j("PATCH", `/api/polls/${id}`, { status: "open" }, admin)).status, 200);
+  assert.equal((await (await j("GET", `/api/polls/${id}/live`)).json()).revealed, false, "reopening hides results again");
   await j("PATCH", `/api/polls/${id}`, { status: "closed" }, admin);
   assert.equal((await j("POST", `/api/polls/${id}/vote`, { itemId: star.id })).status, 409, "closed polls reject votes");
 

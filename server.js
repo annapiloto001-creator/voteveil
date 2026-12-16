@@ -42,6 +42,8 @@ CREATE TABLE IF NOT EXISTS votes (
 // Databases created before shared-device mode existed need the column added.
 if (!db.prepare("PRAGMA table_info(polls)").all().some((c) => c.name === "kiosk"))
   db.exec("ALTER TABLE polls ADD COLUMN kiosk INTEGER NOT NULL DEFAULT 0");
+// Results can only be revealed once voting is closed. Fix up anything saved before that rule existed.
+db.exec("UPDATE polls SET revealed = 0 WHERE status = 'open' AND revealed = 1");
 const q = {
   getSetting: db.prepare("SELECT value FROM settings WHERE key = ?"),
   setSetting: db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)"),
@@ -143,7 +145,7 @@ function liveData(pollId) {
   const items = q.items.all(pollId);
   const counts = Object.fromEntries(q.counts.all(pollId).map((r) => [r.item_id, r.c]));
   const ranked = items.map((it, i) => ({ it, i, v: counts[it.id] || 0 })).sort((a, b) => b.v - a.v || a.i - b.i);
-  const revealed = !!poll.revealed;
+  const revealed = !!poll.revealed && poll.status === "closed";
   return {
     id: poll.id, title: poll.title, status: poll.status, revealed,
     total: ranked.reduce((s, r) => s + r.v, 0),
@@ -232,11 +234,12 @@ async function api(req, res, url) {
     if (method === "PATCH") {
       requireAdmin(req);
       const body = await readJson(req, 4096);
-      if (body.status !== undefined) {
-        if (!["open", "closed"].includes(body.status)) throw new HttpError(400, "Bad status.");
-        q.setStatus.run(body.status, poll.id);
-      }
-      if (body.revealed !== undefined) q.setRevealed.run(body.revealed ? 1 : 0, poll.id);
+      if (body.status !== undefined && !["open", "closed"].includes(body.status)) throw new HttpError(400, "Bad status.");
+      const status = body.status ?? poll.status;
+      if (body.revealed === true && status !== "closed") throw new HttpError(409, "Close voting before revealing the results.");
+      if (body.status !== undefined) q.setStatus.run(status, poll.id);
+      // Reopening voting covers the results again so they can never be shown while votes are still coming in.
+      if (body.revealed !== undefined || status === "open") q.setRevealed.run(status === "open" ? 0 : (body.revealed ? 1 : 0), poll.id);
       if (body.kiosk !== undefined) q.setKiosk.run(body.kiosk ? 1 : 0, poll.id);
       notify(poll.id);
       return sendJson(res, 200, { ok: true });

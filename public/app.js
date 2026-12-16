@@ -327,13 +327,14 @@ function patchLive(p) {
   ctrl.replaceChildren();
   if (me.admin) {
     const patch = (b) => api("PATCH", "/api/polls/" + p.id, b).catch((e) => toast(e.message));
-    ctrl.append(
-      p.revealed ? h("button", { class: "btn", onclick: () => patch({ revealed: false }) }, "Hide again")
-                 : h("button", { class: "btn gold", onclick: () => patch({ revealed: true }) }, "Reveal results"),
-      h("button", { class: "btn", onclick: () => patch({ status: p.status === "open" ? "closed" : "open" }) }, p.status === "open" ? "Close voting" : "Reopen voting"));
+    const open = p.status === "open";
+    if (p.revealed) ctrl.append(h("button", { class: "btn", onclick: () => patch({ revealed: false }) }, "Hide again"));
+    else ctrl.append(
+      h("button", { class: "btn gold", disabled: open, title: open ? "Close voting first" : "", onclick: () => patch({ revealed: true }) }, "Reveal results"),
+      h("button", { class: "btn", onclick: () => patch({ status: open ? "closed" : "open" }) }, open ? "Close voting" : "Reopen voting"));
   }
   document.getElementById("lf").textContent = p.revealed ? "Final results"
-    : p.status === "open" ? "Voting is open. Items stay hidden until the reveal." : "Voting is closed. Waiting for the reveal.";
+    : p.status === "open" ? "Voting is open. Close voting to enable the reveal." : "Voting is closed. Ready to reveal.";
 }
 
 start();
