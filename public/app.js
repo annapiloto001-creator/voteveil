@@ -1,7 +1,7 @@
 "use strict";
 const MAX_ITEMS = 10;
 const $app = document.getElementById("app");
-let thanksTimer = null;
+let thanksTimer = null, spotlightTimer = null, lastRevealed = null, liveLatest = null;
 let me = { admin: false }, route = { view: "home" }, draft = null, es = null, voteSel, tiles = [], flash = "", gen = 0;
 
 /* ---------- helpers ---------- */
@@ -70,7 +70,7 @@ window.addEventListener("popstate", start);
 async function start() {
   const my = ++gen;
   if (es) { es.close(); es = null; }
-  clearTimeout(thanksTimer);
+  clearTimeout(thanksTimer); clearTimeout(spotlightTimer); closeSpotlight(); lastRevealed = null;
   draft = null; voteSel = undefined;
   route = parsePath();
   document.body.classList.toggle("live", route.view === "live");
@@ -285,6 +285,80 @@ function buildLive(p) {
     board, h("div", { class: "ctrl", id: "ctrl" }), h("div", { class: "foot", id: "lf" })));
   if (p.revealed) requestAnimationFrame(() => requestAnimationFrame(() => board.classList.remove("noanim")));
 }
+/* ---------- winner spotlight + confetti ---------- */
+let spotlight = null;
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSpotlight(); });
+
+function closeSpotlight() {
+  if (!spotlight) return;
+  spotlight.stop(); spotlight.el.remove(); spotlight = null;
+}
+function showSpotlight(p, fromTile) {
+  closeSpotlight();
+  const top = p.tiles[0];
+  if (!top || !top.id || top.votes < 1) return;           // nothing to celebrate without votes
+  const winners = p.tiles.filter((t) => t.id && t.votes === top.votes);
+  const tie = winners.length > 1;
+  const panel = h("div", { class: "wpanel" + (tie ? " tie" : "") },
+    h("div", { class: "wbadge" }, tie ? "IT'S A TIE!" : "\u2605 WINNER \u2605"),
+    h("div", { class: "wrow" }, winners.map((w) => h("div", { class: "wcard" },
+      h("img", { src: imgUrl(w.id), alt: "" }), h("div", { class: "wname" }, w.name), h("div", { class: "wvotes" }, plural(w.votes, "vote"))))),
+    h("div", { class: "whint" }, "Click anywhere to continue"));
+  const over = h("div", { class: "winover", role: "dialog", "aria-label": "Winner", onclick: closeSpotlight }, panel);
+  document.body.append(over);
+  // glide from the #1 tile to the center of the screen
+  if (!tie && fromTile && !reducedMotion()) {
+    const a = fromTile.getBoundingClientRect(), b = panel.getBoundingClientRect();
+    const dx = a.left + a.width / 2 - (b.left + b.width / 2), dy = a.top + a.height / 2 - (b.top + b.height / 2);
+    const sc = Math.min(a.width / b.width, 1);
+    panel.style.transition = "none";
+    panel.style.transform = "translate(" + dx + "px," + dy + "px) scale(" + sc + ")";
+    panel.style.opacity = "0.2";
+    void panel.offsetWidth;
+    panel.style.transition = "transform .9s cubic-bezier(.2,.8,.2,1), opacity .5s";
+    panel.style.transform = ""; panel.style.opacity = "1";
+  } else panel.classList.add("pop");
+  spotlight = { el: over, stop: startConfetti() };
+}
+
+function startConfetti() {
+  if (reducedMotion()) return () => {};
+  const cv = h("canvas", { class: "confetti", "aria-hidden": "true" });
+  document.body.append(cv);
+  const ctx = cv.getContext("2d"), dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let W = 0, H = 0, raf = 0, stopped = false;
+  const size = () => { W = innerWidth; H = innerHeight; cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); };
+  size(); window.addEventListener("resize", size);
+  const colors = ["#ffffff", "#dbeaff", "#8ec1ff", "#4a90e8", "#1d5fd0", "#f6d27a", "#e6465a"];
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const parts = [];
+  const add = (x, y, vx, vy) => parts.push({ x, y, vx, vy, w: rand(7, 13), h: rand(4, 8), rot: rand(0, 6.3), vr: rand(-0.25, 0.25), tilt: rand(0, 6.3), vt: rand(0.08, 0.22), c: colors[(Math.random() * colors.length) | 0] });
+  const cannon = (fromLeft) => { for (let i = 0; i < 90; i++) {
+    const deg = fromLeft ? rand(-80, -45) : rand(-135, -100), a = deg * Math.PI / 180, v = rand(14, 30);
+    add(fromLeft ? -10 : W + 10, H + 10, Math.cos(a) * v, Math.sin(a) * v); } };
+  const t0 = performance.now(); let shot2 = false;
+  cannon(true); cannon(false);
+  function frame(now) {
+    if (stopped) return;
+    const t = now - t0;
+    if (!shot2 && t > 1300) { shot2 = true; cannon(true); cannon(false); }
+    if (t < 6000) for (let i = 0; i < 3; i++) add(rand(0, W), -12, rand(-1.5, 1.5), rand(1.5, 4.5));   // a gentle rain from the top
+    ctx.clearRect(0, 0, W, H);
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const p = parts[i];
+      p.vy += 0.42; p.vx *= 0.985; p.vy *= 0.985; p.x += p.vx + Math.sin(p.tilt) * 0.8; p.y += p.vy; p.rot += p.vr; p.tilt += p.vt;
+      if (p.y > H + 30) { parts.splice(i, 1); continue; }
+      ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.scale(1, Math.cos(p.tilt));
+      ctx.fillStyle = p.c; ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h); ctx.restore();
+    }
+    if (t < 6000 || parts.length) raf = requestAnimationFrame(frame); else stop();
+  }
+  function stop() { stopped = true; cancelAnimationFrame(raf); window.removeEventListener("resize", size); cv.remove(); }
+  raf = requestAnimationFrame(frame);
+  return stop;
+}
+
 // "Scan to vote" box: small in the header, click to enlarge for the room. Hidden once voting ends.
 function qrBox(p) {
   const url = linkFor("v", p.id);
@@ -299,6 +373,15 @@ function qrBox(p) {
   return box;
 }
 function patchLive(p) {
+  liveLatest = p;
+  const justRevealed = p.revealed && lastRevealed === false;
+  lastRevealed = p.revealed;
+  if (!p.revealed) { clearTimeout(spotlightTimer); closeSpotlight(); }
+  if (justRevealed) {
+    // wait for the last tile (#1) to finish flipping, then bring the winner to the center
+    clearTimeout(spotlightTimer);
+    spotlightTimer = setTimeout(() => showSpotlight(liveLatest, tiles[0]), ((p.tiles.length - 1) * 0.6 + 0.9 + 0.8) * 1000);
+  }
   const qb = document.getElementById("qrbox");
   if (qb) qb.style.display = p.status === "open" && !p.revealed ? "" : "none";
   if (p.status !== "open" || p.revealed) document.querySelector(".qrover")?.remove();
@@ -328,7 +411,9 @@ function patchLive(p) {
   if (me.admin) {
     const patch = (b) => api("PATCH", "/api/polls/" + p.id, b).catch((e) => toast(e.message));
     const open = p.status === "open";
-    if (p.revealed) ctrl.append(h("button", { class: "btn", onclick: () => patch({ revealed: false }) }, "Hide again"));
+    if (p.revealed) ctrl.append(
+      h("button", { class: "btn gold", onclick: () => showSpotlight(liveLatest || p, tiles[0]) }, "Show winner"),
+      h("button", { class: "btn", onclick: () => patch({ revealed: false }) }, "Hide again"));
     else ctrl.append(
       h("button", { class: "btn gold", disabled: open, title: open ? "Close voting first" : "", onclick: () => patch({ revealed: true }) }, "Reveal results"),
       h("button", { class: "btn", onclick: () => patch({ status: open ? "closed" : "open" }) }, open ? "Close voting" : "Reopen voting"));
