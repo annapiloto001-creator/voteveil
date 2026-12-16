@@ -79,6 +79,26 @@ try {
   await j("PATCH", `/api/polls/${id}`, { status: "closed" }, admin);
   assert.equal((await j("POST", `/api/polls/${id}/vote`, { itemId: star.id })).status, 409, "closed polls reject votes");
 
+  // shared-device (kiosk) poll: one browser, several people, every submission counts
+  const kp = await (await j("POST", "/api/polls", { title: "Kiosk", kiosk: true, items: ["A", "B"].map((name) => ({ name, image: jpeg })) }, admin)).json();
+  const kiosk = await (await j("GET", `/api/polls/${kp.id}`)).json();
+  assert.equal(kiosk.kiosk, true);
+  const [ka, kb] = kiosk.items;
+  const first = await j("POST", `/api/polls/${kp.id}/vote`, { itemId: ka.id });
+  assert.equal(first.status, 200);
+  const kc = cookieOf(first);
+  assert.equal((await j("POST", `/api/polls/${kp.id}/vote`, { itemId: kb.id }, kc)).status, 429, "rapid repeat is slowed");
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.equal((await j("POST", `/api/polls/${kp.id}/vote`, { itemId: kb.id }, kc)).status, 200);
+  await new Promise((r) => setTimeout(r, 1700));
+  assert.equal((await j("POST", `/api/polls/${kp.id}/vote`, { itemId: kb.id }, kc)).status, 200);
+  const klive = await (await j("GET", `/api/polls/${kp.id}/live`)).json();
+  assert.equal(klive.total, 3, "same browser, three people, three votes");
+  assert.deepEqual(klive.tiles.map((t) => t.votes), [2, 1]);
+  assert.equal((await (await j("GET", `/api/polls/${kp.id}`, null, kc)).json()).myVote, null, "ballot starts fresh");
+  assert.equal((await j("PATCH", `/api/polls/${kp.id}`, { kiosk: false }, admin)).status, 200);
+  assert.equal((await (await j("GET", `/api/polls/${kp.id}`)).json()).kiosk, false, "mode can be switched off");
+
   assert.equal((await j("DELETE", `/api/polls/${id}`, null, admin)).status, 200);
   assert.equal((await j("GET", `/api/polls/${id}`)).status, 404);
   console.log("smoke test passed");

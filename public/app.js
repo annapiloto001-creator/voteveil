@@ -1,6 +1,7 @@
 "use strict";
 const MAX_ITEMS = 10;
 const $app = document.getElementById("app");
+let thanksTimer = null;
 let me = { admin: false }, route = { view: "home" }, draft = null, es = null, voteSel, tiles = [], flash = "", gen = 0;
 
 /* ---------- helpers ---------- */
@@ -28,7 +29,15 @@ async function api(method, url, body) {
   });
   let data = null;
   try { data = await r.json(); } catch {}
-  if (!r.ok) { const e = new Error((data && data.error) || "Request failed (" + r.status + ")"); e.status = r.status; throw e; }
+  if (!r.ok) {
+    const e = new Error((data && data.error) || "Request failed (" + r.status + ")"); e.status = r.status;
+    // A rejected session (password changed, cookie expired): go back to the sign-in screen.
+    if (r.status === 401 && !url.startsWith("/api/admin/login") && me.admin) {
+      me = { admin: false }; draft = null;
+      renderLogin("Your session ended. Please sign in again.");
+    }
+    throw e;
+  }
   return data;
 }
 
@@ -61,6 +70,7 @@ window.addEventListener("popstate", start);
 async function start() {
   const my = ++gen;
   if (es) { es.close(); es = null; }
+  clearTimeout(thanksTimer);
   draft = null; voteSel = undefined;
   route = parsePath();
   document.body.classList.toggle("live", route.view === "live");
@@ -99,8 +109,8 @@ async function renderHome() {
   if (flash) { kids.push(h("div", { class: "done" }, flash)); flash = ""; }
   $app.replaceChildren(shell(...kids, body));
 }
-function renderLogin() {
-  const err = h("div", { class: "err" });
+function renderLogin(message) {
+  const err = h("div", { class: "err" }, message || "");
   const pw = h("input", { class: "t", type: "password", autocomplete: "current-password", placeholder: "Organizer password", required: true });
   const form = h("form", { class: "card", style: "max-width:420px", onsubmit: async (e) => {
     e.preventDefault(); err.textContent = "";
@@ -128,6 +138,7 @@ function pollCard(p) {
         h("div", { style: "margin-top:6px" },
           h("span", { class: "chip " + (open ? "green" : "gray") }, open ? "Voting open" : "Voting closed"),
           p.revealed ? h("span", { class: "chip gold" }, "Revealed") : null,
+          p.kiosk ? h("span", { class: "chip" }, "Shared device") : null,
           h("span", { class: "chip" }, plural(p.itemCount, "item") + " · " + plural(p.total, "vote")))),
       h("div", { class: "row" },
         h("a", { class: "btn primary sm", href: "/v/" + p.id, "data-nav": true, style: "text-decoration:none" }, "Vote page"),
@@ -140,13 +151,16 @@ function pollCard(p) {
   } }, "Delete");
   card.append(h("div", { class: "row" },
     h("button", { class: "btn sm", onclick: async () => { try { await api("PATCH", "/api/polls/" + p.id, { status: open ? "closed" : "open" }); renderHome(); } catch (e) { toast(e.message); } } }, open ? "Close voting" : "Reopen voting"),
+    h("button", { class: "btn sm", title: "On: several people can vote on one device, and each submission counts as a new vote. Off: one vote per browser.",
+      onclick: async () => { try { await api("PATCH", "/api/polls/" + p.id, { kiosk: !p.kiosk }); renderHome(); } catch (e) { toast(e.message); } } },
+      "Shared-device mode: " + (p.kiosk ? "On" : "Off")),
     del));
   return card;
 }
 
 /* --- create --- */
 function startDraft() {
-  draft = { title: "", items: [{ name: "", img: "" }, { name: "", img: "" }, { name: "", img: "" }] };
+  draft = { title: "", kiosk: true, items: [{ name: "", img: "" }, { name: "", img: "" }, { name: "", img: "" }] };
   renderDraft();
 }
 function renderDraft() {
@@ -176,7 +190,7 @@ function renderDraft() {
     if (draft.items.some((i) => !i.img || !i.name.trim())) return (err.textContent = "Every item needs a picture and a name.");
     create.disabled = true; create.textContent = "Creating…";
     try {
-      await api("POST", "/api/polls", { title, items: draft.items.map((i) => ({ name: i.name.trim(), image: i.img })) });
+      await api("POST", "/api/polls", { title, kiosk: draft.kiosk, items: draft.items.map((i) => ({ name: i.name.trim(), image: i.img })) });
       flash = "Poll created. Copy the voting link below to share it."; draft = null; renderHome();
     } catch (e) { create.disabled = false; create.textContent = "Create poll"; err.textContent = e.message; }
   } }, "Create poll");
@@ -185,7 +199,11 @@ function renderDraft() {
     h("div", { class: "card" },
       h("label", { class: "f" }, "Poll title"),
       h("input", { class: "t", placeholder: "e.g. Best parol design", maxlength: "80", value: draft.title, oninput: (e) => { draft.title = e.target.value; } }),
-      h("div", { style: "height:18px" }), h("label", { class: "f" }, "Items"), list, addBtn, err,
+      h("div", { style: "height:18px" }), h("label", { class: "f" }, "Items"), list, addBtn,
+      h("label", { class: "opt" },
+        h("input", { type: "checkbox", checked: draft.kiosk, onchange: (e) => { draft.kiosk = e.target.checked; } }),
+        h("span", {}, h("b", {}, "Shared-device mode"), h("br"), "Several people can vote on the same phone or tablet. Each submission counts as a new vote, and the ballot resets for the next person. Turn off for one vote per browser.")),
+      err,
       h("div", { class: "row", style: "margin-top:18px" }, create, h("button", { class: "btn", onclick: () => { draft = null; renderHome(); } }, "Cancel")))));
 }
 
@@ -193,6 +211,22 @@ function renderDraft() {
 async function renderVote() {
   const d = await api("GET", "/api/polls/" + route.pid);
   drawVote(d);
+}
+// Shared-device mode: thank the voter, then hand the device to the next person with a fresh ballot.
+function showThanks(d) {
+  let left = 6;
+  const next = () => { clearTimeout(thanksTimer); voteSel = null; drawVote(d); window.scrollTo(0, 0); };
+  const note = h("p", { class: "sub" });
+  const tick = () => {
+    note.textContent = "Next voter in " + left + "…";
+    if (left-- <= 0) return next();
+    thanksTimer = setTimeout(tick, 1000);
+  };
+  $app.replaceChildren(shell(h("div", { class: "thanks" },
+    h("div", { class: "bigcheck" }, "✓"), h("h1", {}, "Thank you!"),
+    h("p", { class: "sub" }, "Your vote for " + d.title + " is in."), note,
+    h("button", { class: "btn primary", onclick: next }, "Next voter"))));
+  tick();
 }
 function drawVote(d) {
   const open = d.status === "open";
@@ -204,8 +238,11 @@ function drawVote(d) {
   }, h("img", { src: imgUrl(it.id), alt: "" }), h("div", { class: "nm" }, it.name), h("span", { class: "ck" }, "✓"))));
   const submit = h("button", { class: "btn primary", disabled: !open || !voteSel || voteSel === d.myVote, onclick: async () => {
     submit.disabled = true; submit.textContent = "Sending…";
-    try { await api("POST", "/api/polls/" + d.id + "/vote", { itemId: voteSel }); d.myVote = voteSel; toast("Vote recorded"); }
-    catch (e) { msg.replaceChildren(h("div", { class: "notice warn" }, e.message)); }
+    try {
+      await api("POST", "/api/polls/" + d.id + "/vote", { itemId: voteSel });
+      if (d.kiosk) return showThanks(d);
+      d.myVote = voteSel; toast("Vote recorded");
+    } catch (e) { msg.replaceChildren(h("div", { class: "notice warn" }, e.message)); }
     drawVote(d);
   } }, d.myVote ? "Change my vote" : "Submit vote");
   $app.replaceChildren(shell(

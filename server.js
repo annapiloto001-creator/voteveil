@@ -30,7 +30,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS polls (
   id TEXT PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
-  revealed INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
+  revealed INTEGER NOT NULL DEFAULT 0, kiosk INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS items (
   id TEXT PRIMARY KEY, poll_id TEXT NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
   name TEXT NOT NULL, ord INTEGER NOT NULL, img BLOB NOT NULL);
@@ -39,11 +39,14 @@ CREATE TABLE IF NOT EXISTS votes (
   item_id TEXT NOT NULL REFERENCES items(id) ON DELETE CASCADE, updated_at INTEGER NOT NULL,
   PRIMARY KEY (poll_id, voter_id));
 `);
+// Databases created before shared-device mode existed need the column added.
+if (!db.prepare("PRAGMA table_info(polls)").all().some((c) => c.name === "kiosk"))
+  db.exec("ALTER TABLE polls ADD COLUMN kiosk INTEGER NOT NULL DEFAULT 0");
 const q = {
   getSetting: db.prepare("SELECT value FROM settings WHERE key = ?"),
   setSetting: db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)"),
-  poll: db.prepare("SELECT id, title, status, revealed, created_at FROM polls WHERE id = ?"),
-  polls: db.prepare(`SELECT p.id, p.title, p.status, p.revealed, p.created_at,
+  poll: db.prepare("SELECT id, title, status, revealed, kiosk, created_at FROM polls WHERE id = ?"),
+  polls: db.prepare(`SELECT p.id, p.title, p.status, p.revealed, p.kiosk, p.created_at,
       (SELECT COUNT(*) FROM items i WHERE i.poll_id = p.id) AS itemCount,
       (SELECT COUNT(*) FROM votes v WHERE v.poll_id = p.id) AS total
     FROM polls p ORDER BY p.created_at DESC`),
@@ -54,10 +57,11 @@ const q = {
   itemInPoll: db.prepare("SELECT id FROM items WHERE id = ? AND poll_id = ?"),
   upsertVote: db.prepare(`INSERT INTO votes (poll_id, voter_id, item_id, updated_at) VALUES (?, ?, ?, ?)
     ON CONFLICT (poll_id, voter_id) DO UPDATE SET item_id = excluded.item_id, updated_at = excluded.updated_at`),
-  insertPoll: db.prepare("INSERT INTO polls (id, title, status, revealed, created_at) VALUES (?, ?, 'open', 0, ?)"),
+  insertPoll: db.prepare("INSERT INTO polls (id, title, status, revealed, kiosk, created_at) VALUES (?, ?, 'open', 0, ?, ?)"),
   insertItem: db.prepare("INSERT INTO items (id, poll_id, name, ord, img) VALUES (?, ?, ?, ?, ?)"),
   setStatus: db.prepare("UPDATE polls SET status = ? WHERE id = ?"),
   setRevealed: db.prepare("UPDATE polls SET revealed = ? WHERE id = ?"),
+  setKiosk: db.prepare("UPDATE polls SET kiosk = ? WHERE id = ?"),
   deletePoll: db.prepare("DELETE FROM polls WHERE id = ?"),
 };
 
@@ -88,10 +92,18 @@ function cookie(name, value, { maxAge, httpOnly = true } = {}) {
     (httpOnly ? "; HttpOnly" : "") + (COOKIE_SECURE ? "; Secure" : "");
 }
 const isAdmin = (req) => safeEqual(parseCookies(req).admin || "", ADMIN_TOKEN);
-const requireAdmin = (req) => { if (!isAdmin(req)) throw new HttpError(401, "Organizer sign-in required."); };
+const requireAdmin = (req) => {
+  if (isAdmin(req)) return;
+  // Log why (never the cookie value) so "signed in but rejected" can be diagnosed.
+  const sent = parseCookies(req).admin;
+  console.warn(`401 ${req.method} ${req.url} admin cookie: ${sent ? "present but does not match" : "not sent"}; host=${req.headers.host}`);
+  throw new HttpError(401, "Organizer sign-in required.");
+};
 const clientIp = (req) =>
   (TRUST_PROXY && String(req.headers["x-forwarded-for"] || "").split(",")[0].trim()) || req.socket.remoteAddress || "?";
 
+const KIOSK_MIN_GAP_MS = 1500;
+const lastKioskVote = new Map();
 const buckets = new Map();
 function rateLimit(key, max, windowMs) {
   const now = Date.now();
@@ -99,7 +111,11 @@ function rateLimit(key, max, windowMs) {
   if (!b || b.reset < now) { b = { n: 0, reset: now + windowMs }; buckets.set(key, b); }
   if (++b.n > max) throw new HttpError(429, "Too many requests. Try again in a moment.");
 }
-setInterval(() => { const now = Date.now(); for (const [k, b] of buckets) if (b.reset < now) buckets.delete(k); }, 60_000).unref();
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, b] of buckets) if (b.reset < now) buckets.delete(k);
+  for (const [k, t] of lastKioskVote) if (now - t > 60_000) lastKioskVote.delete(k);
+}, 60_000).unref();
 
 function send(res, status, body, headers = {}) {
   res.writeHead(status, { "Cache-Control": "no-store", ...headers });
@@ -180,7 +196,7 @@ async function api(req, res, url) {
 
   if (pathname === "/api/polls" && method === "GET") {
     requireAdmin(req);
-    return sendJson(res, 200, { polls: q.polls.all().map((p) => ({ ...p, revealed: !!p.revealed })) });
+    return sendJson(res, 200, { polls: q.polls.all().map((p) => ({ ...p, revealed: !!p.revealed, kiosk: !!p.kiosk })) });
   }
   if (pathname === "/api/polls" && method === "POST") {
     requireAdmin(req);
@@ -197,7 +213,7 @@ async function api(req, res, url) {
     const id = newId();
     db.exec("BEGIN");
     try {
-      q.insertPoll.run(id, title, Date.now());
+      q.insertPoll.run(id, title, body.kiosk ? 1 : 0, Date.now());
       rows.forEach((r, i) => q.insertItem.run(newId(12), id, r.name, i, r.img));
       db.exec("COMMIT");
     } catch (e) { db.exec("ROLLBACK"); throw e; }
@@ -209,8 +225,9 @@ async function api(req, res, url) {
     if (!poll) throw new HttpError(404, "Poll not found.");
     if (method === "GET") {
       const vid = parseCookies(req).vid;
-      const mine = vid ? q.myVote.get(poll.id, vid)?.item_id || null : null;
-      return sendJson(res, 200, { id: poll.id, title: poll.title, status: poll.status, items: q.items.all(poll.id), myVote: mine });
+      // Shared-device polls never remember who voted: every visit starts a fresh ballot.
+      const mine = vid && !poll.kiosk ? q.myVote.get(poll.id, vid)?.item_id || null : null;
+      return sendJson(res, 200, { id: poll.id, title: poll.title, status: poll.status, kiosk: !!poll.kiosk, items: q.items.all(poll.id), myVote: mine });
     }
     if (method === "PATCH") {
       requireAdmin(req);
@@ -220,6 +237,7 @@ async function api(req, res, url) {
         q.setStatus.run(body.status, poll.id);
       }
       if (body.revealed !== undefined) q.setRevealed.run(body.revealed ? 1 : 0, poll.id);
+      if (body.kiosk !== undefined) q.setKiosk.run(body.kiosk ? 1 : 0, poll.id);
       notify(poll.id);
       return sendJson(res, 200, { ok: true });
     }
@@ -242,12 +260,21 @@ async function api(req, res, url) {
     if (!q.itemInPoll.get(String(body.itemId || ""), poll.id)) throw new HttpError(400, "Unknown item.");
     let vid = parseCookies(req).vid;
     const headers = {};
-    if (/^[a-f0-9]{48}$/.test(vid || "")) rateLimit("vid:" + vid, 20, 60_000);
+    if (/^[a-f0-9]{48}$/.test(vid || "")) rateLimit("vid:" + vid, poll.kiosk ? 40 : 20, 60_000);
     else {
       vid = crypto.randomBytes(24).toString("hex");
       headers["Set-Cookie"] = cookie("vid", vid, { maxAge: 60 * 60 * 24 * 365 });
     }
-    q.upsertVote.run(poll.id, vid, body.itemId, Date.now());
+    let voterId = vid;
+    if (poll.kiosk) {
+      // Shared device: each submission is a different person, so it always counts as a new vote.
+      // A short pause between submissions slows down scripted ballot stuffing.
+      const last = lastKioskVote.get(vid) || 0;
+      if (Date.now() - last < KIOSK_MIN_GAP_MS) throw new HttpError(429, "Please wait a moment before the next vote.");
+      lastKioskVote.set(vid, Date.now());
+      voterId = "k" + crypto.randomBytes(12).toString("hex");
+    }
+    q.upsertVote.run(poll.id, voterId, body.itemId, Date.now());
     notify(poll.id);
     return sendJson(res, 200, { ok: true }, headers);
   }

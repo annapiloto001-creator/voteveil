@@ -130,3 +130,10 @@ input.t:focus{outline:2px solid var(--accent);outline-offset:1px}
 .qrbig{display:block;width:min(66vh,84vw);height:auto;margin:0 auto}
 .qrurl{font:700 clamp(14px,2.4vw,24px)/1.3 ui-monospace,Consolas,monospace;margin-top:10px;word-break:break-all}
 @media(max-width:700px){.headright{width:100%;justify-content:space-between}.qrbox{width:110px}}
+/* shared-device mode */
+.opt{display:flex;gap:12px;align-items:flex-start;margin-top:16px;padding:12px 14px;background:#f4f8ff;border:1px solid var(--line);border-radius:14px;cursor:pointer;font-size:14px;color:var(--muted)}
+.opt b{color:var(--ink);font-size:15px}
+.opt input{margin-top:3px;width:20px;height:20px;flex:none;accent-color:var(--accent)}
+.thanks{text-align:center;padding:40px 10px}
+.bigcheck{width:96px;height:96px;margin:0 auto 18px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:56px;font-weight:700;animation:pop .4s}
+@keyframes pop{from{transform:scale(.5);opacity:0}to{transform:scale(1);opacity:1}}
