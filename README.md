@@ -40,8 +40,27 @@ docker compose up -d --build
 
 Data lives in the `vote-data` volume.
 
-**Any VPS or PaaS (Fly.io, Render, Railway, a VM)**
-Run `node server.js` with the variables above and mount persistent storage at `DATA_DIR`.
+**Fly.io** (config in `fly.toml`)
+
+```bash
+fly auth login
+fly launch --no-deploy --copy-config      # change the app name if "voteveil" is taken
+fly secrets set ADMIN_PASSWORD='choose-a-long-password'
+fly deploy --ha=false                      # exactly one machine: votes live in one SQLite file
+```
+
+The 1 GB data volume is created on first deploy. Pause and resume without losing votes:
+
+```bash
+fly machine list
+fly machine stop <machine-id>
+fly machine start <machine-id>
+```
+
+Never scale past one machine, and do not run `fly apps destroy` unless you want the votes deleted.
+
+**Any VPS or other PaaS (Render, Railway, a VM)**
+Run `node server.js` with the variables above and mount persistent storage at `DATA_DIR`. The Docker image fixes volume ownership at startup, so root-owned platform volumes work.
 
 **Put it behind HTTPS** (Caddy, nginx, or your platform's TLS) and set `TRUST_PROXY=1` and `COOKIE_SECURE=1`. Live results use Server-Sent Events, so if your proxy buffers responses, turn that off for `/api/polls/*/stream` (the server already sends `X-Accel-Buffering: no`).
 
