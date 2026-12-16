@@ -105,3 +105,14 @@ input.t:focus{outline:2px solid var(--accent);outline-offset:1px}
   .link{flex-wrap:wrap}.link label{width:100%}
 }
 @media(prefers-reduced-motion:reduce){.inner{transition:none}.livedot::before{animation:none}}
+/* scan-to-vote QR */
+.headright{display:flex;align-items:flex-end;gap:18px}
+.qrbox{background:#fff;border:0;border-radius:14px;padding:8px 8px 6px;width:142px;cursor:zoom-in;color:#17152b;text-align:center}
+.qrbox svg{display:block;width:100%;height:auto}
+.qrcap{font-size:12px;font-weight:800;letter-spacing:.04em;margin-top:2px}
+.qrover{position:fixed;inset:0;z-index:20;background:rgba(10,8,30,.95);display:grid;place-items:center;cursor:zoom-out;padding:16px}
+.qrpanel{background:#fff;color:#17152b;border-radius:24px;padding:22px 26px 18px;text-align:center;max-width:94vw}
+.qrtitle{font-weight:900;font-size:clamp(22px,4vw,38px);margin-bottom:8px}
+.qrbig{display:block;width:min(66vh,84vw);height:auto;margin:0 auto}
+.qrurl{font:600 clamp(14px,2.4vw,24px)/1.3 ui-monospace,Consolas,monospace;margin-top:10px;word-break:break-all}
+@media(max-width:700px){.headright{width:100%;justify-content:space-between}.qrbox{width:110px}}

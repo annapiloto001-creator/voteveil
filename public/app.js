@@ -243,11 +243,28 @@ function buildLive(p) {
     tiles.push(t); board.append(t);
   }
   $app.replaceChildren(shell(
-    h("div", { class: "livehead" }, h("div", {}, h("div", { class: "livedot" }, "LIVE"), h("h1", { style: "margin-top:6px" }, p.title)), h("div", { class: "total", id: "total" })),
+    h("div", { class: "livehead" }, h("div", {}, h("div", { class: "livedot" }, "LIVE"), h("h1", { style: "margin-top:6px" }, p.title)),
+      h("div", { class: "headright" }, h("div", { class: "total", id: "total" }), qrBox(p))),
     board, h("div", { class: "ctrl", id: "ctrl" }), h("div", { class: "foot", id: "lf" })));
   if (p.revealed) requestAnimationFrame(() => requestAnimationFrame(() => board.classList.remove("noanim")));
 }
+// "Scan to vote" box: small in the header, click to enlarge for the room. Hidden once voting ends.
+function qrBox(p) {
+  const url = linkFor("v", p.id);
+  let svg;
+  try { svg = qrSvg(url); } catch { return h("span", { id: "qrbox" }); }
+  const box = h("button", { class: "qrbox", id: "qrbox", title: "Click to enlarge", onclick: () => {
+    const big = qrSvg(url); big.classList.add("qrbig");
+    const over = h("div", { class: "qrover", role: "dialog", "aria-label": "Scan to vote", onclick: () => over.remove() },
+      h("div", { class: "qrpanel" }, h("div", { class: "qrtitle" }, "Scan to vote"), big, h("div", { class: "qrurl" }, url)));
+    document.body.append(over);
+  } }, svg, h("div", { class: "qrcap" }, "Scan to vote"));
+  return box;
+}
 function patchLive(p) {
+  const qb = document.getElementById("qrbox");
+  if (qb) qb.style.display = p.status === "open" && !p.revealed ? "" : "none";
+  if (p.status !== "open" || p.revealed) document.querySelector(".qrover")?.remove();
   const n = p.tiles.length, max = Math.max(1, ...p.tiles.map((t) => t.votes));
   document.getElementById("total").replaceChildren(h("b", {}, p.total), plural(p.total, "vote").replace(/^\d+ /, "") + " so far");
   tiles.forEach((el, i) => {
